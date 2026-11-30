@@ -31,7 +31,7 @@ class Configuration:
         "zero": [0, 0, 0, 0, 0, 0],
         "rotated": [-torch.pi/2, -torch.pi/2, torch.pi/2, torch.pi/2, -torch.pi/2, torch.pi/2],
         "rest": [0.049, -3.32, 3.14, 1.21, -0.17, -0.17],
-        "center": [0, -torch.pi/2, torch.pi/2, torch.pi/2, 0, torch.pi/2],
+        "center": [0, -1.47502, 1.91527, 1.13055, 0, torch.pi/2],
     }
 
     URDF_QPOS_MAP = {
@@ -46,7 +46,7 @@ class Configuration:
         "zero": [2047, 3083, 1030, 2048, 2047, 2144],
         "rotated": [3071, 2052, 2051, 3071, 1023, 3168],
         "rest": [2016, 907, 3070, 2831, 3085, 2035],
-        "center": [2047, 2047, 2047, 3071, 2047, 3168],
+        "center": [2110, 2093, 2290, 2772, 3181, 3168],
     }
 
     REFERENCE_FRAME = 'middle'
