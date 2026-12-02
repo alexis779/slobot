@@ -1,9 +1,9 @@
 """Sweep the wrist through its full range and show the table area that stays in the camera image.
 
 The arm starts at the center preset with Wrist_Roll at +π/2. The other joints stay there, except a
-small pitch change where the fixed jaw would cover the table. The green marks are the table points
-that remain inside the image, and clear of the jaws, for every wrist angle. The blue outline is
-the part of the table inside the image at the current angle. The viewer stays open afterward.
+shoulder pitch lift once a wrist stop would put the jaw on the table or the ball. The green marks
+are the table points that remain inside the image, and clear of the jaws, for every wrist angle. The blue outline is the part of the table inside the image at the
+current angle. The viewer stays open afterward.
 Pass --feetech to command the real follower arm. Pass --video-id 2 to also record /dev/video2.
 """
 
@@ -31,6 +31,7 @@ PAUSE_SECONDS = 10.0
 HOLD_SECONDS = 0.5
 SETTLE_STEPS = 10
 MARKER_RADIUS = 0.008
+BALL_RADIUS = 0.012
 TCP_RADIUS = 0.01
 TCP_HEIGHT = 0.07
 TRACE_RADIUS = 0.003
@@ -38,12 +39,15 @@ RAY_MISS_LIMIT = 0.002
 ROT_TOL = 0.05
 MIN_TCP_Z = 0.05
 INITIAL_WRIST = math.pi / 2
-# Below this wrist angle the fixed jaw swings across the table. Pitch changes with the roll so the
-# fingertip stays off the point that has to remain visible.
+# On the way to the low stop the fixed jaw swings across the table, so the shoulder pitches up.
+# On the first roll to the high stop the jaw stays clear until this angle, then it meets the ball.
 CLEAR_WRIST = -1.5
+CLEAR_WRIST_HIGH = 2.03
 CLEAR_PITCH = 0.25
 IMAGE_MARGIN = 0.92
 FIXED_OUTPUT = Path(Configuration.WORK_DIR) / "wrist_roll_center_fixed.mp4"
+SIDE_OUTPUT = Path(Configuration.WORK_DIR) / "wrist_roll_center_side.mp4"
+MOBILE_OUTPUT = Path(Configuration.WORK_DIR) / "wrist_roll_center_mobile.mp4"
 REAL_OUTPUT = Path(Configuration.WORK_DIR) / "wrist_roll_center_real.mp4"
 
 
@@ -119,12 +123,25 @@ def _record(feetech, video_id: int | None, real_recording: list):
     genesis = arm.genesis
     genesis.start()
     fixed_camera = _add_fixed_camera(genesis.scene)
+    ball = genesis.scene.add_entity(
+        gs.morphs.Sphere(radius=BALL_RADIUS),
+        surface=gs.surfaces.Rough(color=(0.2, 0.45, 0.95)),
+        visualize_contact=False,
+    )
     genesis.build()
     entity = genesis.entity
     preset = torch.tensor(arm.preset_qpos(PRESET), dtype=torch.float32)
     wrist_idx = int(entity.get_joint("Wrist_Roll").idx_local)
     pitch_idx = int(entity.get_joint("Pitch").idx_local)
     wrist_min, wrist_max = _dof_limits(entity.get_dofs_limit(), wrist_idx)
+    pitch_min, pitch_max = _dof_limits(entity.get_dofs_limit(), pitch_idx)
+    right = _pose_for_wrist(preset, wrist_idx, pitch_idx, wrist_max, float(preset[pitch_idx]), wrist_min, wrist_max)
+    left = _pose_for_wrist(preset, wrist_idx, pitch_idx, wrist_min, float(preset[pitch_idx]), wrist_min, wrist_max)
+    print(
+        f"pitch right={float(right[pitch_idx]):.3f} left={float(left[pitch_idx]):.3f} "
+        f"limits=[{pitch_min:.3f}, {pitch_max:.3f}]",
+        flush=True,
+    )
     camera_T = arm.camera_offset()
     visible, marker = _always_visible(
         entity, genesis.link, preset, wrist_idx, pitch_idx, camera_T, wrist_min, wrist_max
@@ -144,20 +161,38 @@ def _record(feetech, video_id: int | None, real_recording: list):
     if len(visible):
         genesis.scene.draw_debug_spheres(visible, radius=0.008, color=(0.15, 0.9, 0.35, 0.9))
     genesis.scene.draw_debug_sphere(marker, radius=0.014, color=(0.95, 0.85, 0.15, 1.0))
+    ball_center = visible[:, :2].mean(dim=0) if len(visible) else marker[:2]
+    placed = torch.tensor([float(ball_center[0]), float(ball_center[1]), BALL_RADIUS])
+    ball.set_pos(placed.reshape(1, 3), zero_velocity=True)
+    for _ in range(60):
+        genesis.step()
+    ball_start = ball.get_pos().detach().reshape(-1)[:3].clone()
+    settle = float(torch.linalg.norm(ball_start - placed))
+    print(
+        f"ball=({float(ball_start[0]):.3f}, {float(ball_start[1]):.3f}, {float(ball_start[2]):.3f}) "
+        f"radius={BALL_RADIUS:.3f} settle={settle:.4f}",
+        flush=True,
+    )
 
     outline = []
+    ray = {"line": None}
+    hits = {"steps": 0, "max_force": 0.0, "links": {}}
 
     def show(angle: float):
-        qpos = _pose_for_wrist(preset, wrist_idx, pitch_idx, angle, float(preset[pitch_idx]), wrist_min)
+        qpos = _pose_for_wrist(preset, wrist_idx, pitch_idx, angle, float(preset[pitch_idx]), wrist_min, wrist_max)
         _command(entity, qpos)
+        _show_camera_ray(genesis, camera_T, ball, ray)
         genesis.step()
         _show_footprint(genesis, genesis.link, camera_T, outline)
+        _note_ball_hit(ball, entity, hits)
 
     home = math.pi / 2
     n_pause = max(1, round(PAUSE_SECONDS * FPS))
     n_hold = max(1, round(HOLD_SECONDS * FPS))
     FIXED_OUTPUT.parent.mkdir(parents=True, exist_ok=True)
     fixed_camera.start_recording(save_to_filename=str(FIXED_OUTPUT), fps=FPS)
+    genesis.side_camera.start_recording(save_to_filename=str(SIDE_OUTPUT), fps=FPS)
+    genesis.link_camera.start_recording(save_to_filename=str(MOBILE_OUTPUT), fps=FPS)
     try:
         show(home)
         for _ in range(n_pause):
@@ -173,14 +208,62 @@ def _record(feetech, video_id: int | None, real_recording: list):
             print(REAL_OUTPUT.resolve())
     finally:
         fixed_camera.stop_recording()
+        genesis.side_camera.stop_recording()
+        genesis.link_camera.stop_recording()
         print(FIXED_OUTPUT.resolve(), flush=True)
+        print(SIDE_OUTPUT.resolve(), flush=True)
+        print(MOBILE_OUTPUT.resolve(), flush=True)
+    ball_end = ball.get_pos().detach().reshape(-1)[:3]
+    drift = float(torch.linalg.norm(ball_end - ball_start))
+    print(
+        f"ball_collision_steps={hits['steps']} max_force={hits['max_force']:.4f} "
+        f"drift={drift:.4f} end=({float(ball_end[0]):.3f}, {float(ball_end[1]):.3f}, {float(ball_end[2]):.3f}) "
+        f"links={hits['links']}",
+        flush=True,
+    )
     print("Holding the viewer. Close the window to stop.")
     while True:
         show(home)
 
 
+def _note_ball_hit(ball, arm, hits):
+    contacts = ball.get_contacts(with_entity=arm)
+    link_a = contacts["link_a"]
+    if link_a.numel() == 0:
+        return
+    links = ball._solver.links
+    forces = torch.linalg.norm(contacts["force_b"], dim=-1)
+    counted = False
+    ball_end = ball.link_start + ball.n_links
+    arm_end = arm.link_start + arm.n_links
+    for index in range(int(link_a.shape[0])):
+        a = int(link_a[index])
+        b = int(contacts["link_b"][index])
+        other = b if ball.link_start <= a < ball_end else a
+        if not (arm.link_start <= other < arm_end):
+            continue
+        counted = True
+        force = float(forces[index])
+        name = links[other].name
+        hits["max_force"] = max(hits["max_force"], force)
+        hits["links"][name] = max(hits["links"].get(name, 0.0), force)
+    if counted:
+        hits["steps"] += 1
+
+
+def _show_camera_ray(genesis, camera_T, ball, ray):
+    """Keep one line from the mobile camera to the ball. The debug camera draws it."""
+    origin, _direction = _camera_ray(genesis.link, camera_T)
+    target = ball.get_pos().detach().reshape(-1)[:3]
+    if ray["line"] is not None:
+        genesis.scene.clear_debug_object(ray["line"])
+    ray["line"] = genesis.scene.draw_debug_line(
+        origin, target, radius=0.0015, color=(0.35, 0.7, 1.0, 0.95)
+    )
+
+
 def _add_fixed_camera(scene):
-    """Side-view camera that draws debug markers, including the mobile optical axis."""
+    """Side-view camera that draws debug markers, including the ray to the ball."""
     inches = Configuration.INCHES_TO_METERS
     return scene.add_camera(
         res=Configuration.VGA,
@@ -565,12 +648,14 @@ def _dof_limits(limits, index: int) -> tuple[float, float]:
     return float(lower[index]), float(upper[index])
 
 
-def _pose_for_wrist(base, wrist_idx, pitch_idx, angle, pitch_value, wrist_min):
-    """Center preset, with this wrist angle and a pitch change past CLEAR_WRIST."""
+def _pose_for_wrist(base, wrist_idx, pitch_idx, angle, pitch_value, wrist_min, wrist_max):
+    """Center preset, with this wrist angle and a pitch lift only where the jaw would meet the table."""
     qpos = base.clone()
     qpos[wrist_idx] = float(angle)
     if angle < CLEAR_WRIST and wrist_min < CLEAR_WRIST:
         qpos[pitch_idx] = pitch_value - CLEAR_PITCH * (CLEAR_WRIST - angle) / (CLEAR_WRIST - wrist_min)
+    elif angle > CLEAR_WRIST_HIGH and wrist_max > CLEAR_WRIST_HIGH:
+        qpos[pitch_idx] = pitch_value - CLEAR_PITCH * (angle - CLEAR_WRIST_HIGH) / (wrist_max - CLEAR_WRIST_HIGH)
     return qpos
 
 
@@ -699,14 +784,14 @@ def _always_visible(entity, link, preset, wrist_idx, pitch_idx, camera_T, wrist_
     pitch_value = float(preset[pitch_idx])
     samples = torch.linspace(wrist_min, wrist_max, 33)
     for angle in samples:
-        _command(entity, _pose_for_wrist(preset, wrist_idx, pitch_idx, float(angle), pitch_value, wrist_min))
+        _command(entity, _pose_for_wrist(preset, wrist_idx, pitch_idx, float(angle), pitch_value, wrist_min, wrist_max))
         origin, rotation = _camera_frame(link, camera_T)
         horizontal, vertical_uv, front = _image_uv(origin, rotation, points, half_x, half_y)
         inside &= front & (horizontal.abs() < IMAGE_MARGIN) & (vertical_uv.abs() < IMAGE_MARGIN)
     kept = inside.nonzero(as_tuple=False).reshape(-1)
     clear = torch.ones(len(kept), dtype=torch.bool)
     for angle in samples:
-        _command(entity, _pose_for_wrist(preset, wrist_idx, pitch_idx, float(angle), pitch_value, wrist_min))
+        _command(entity, _pose_for_wrist(preset, wrist_idx, pitch_idx, float(angle), pitch_value, wrist_min, wrist_max))
         origin, _rotation = _camera_frame(link, camera_T)
         jaw_rotation = gu.quat_to_R(_link_quat(link).reshape(1, 4))[0]
         moving_rotation = gu.quat_to_R(_link_quat(moving).reshape(1, 4))[0]
@@ -717,7 +802,7 @@ def _always_visible(entity, link, preset, wrist_idx, pitch_idx, camera_T, wrist_
         clear &= ~blocked
     visible = points[kept][clear].detach().clone()
     visible[:, 2] = 0.008
-    home = _pose_for_wrist(preset, wrist_idx, pitch_idx, math.pi / 2, pitch_value, wrist_min)
+    home = _pose_for_wrist(preset, wrist_idx, pitch_idx, math.pi / 2, pitch_value, wrist_min, wrist_max)
     _command(entity, home)
     origin, direction = _camera_ray(link, camera_T)
     aim = _table_hit(origin, direction)

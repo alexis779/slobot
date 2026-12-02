@@ -12,7 +12,7 @@ uv run python scripts/record_wrist_roll_mobile.py
 
 The sim recording is written to `~/.slobot/wrist_roll_center_fixed.mp4`.
 
-The clips below are the earlier mobile-camera sweep, where only `Wrist_Roll` moved.
+The clips below are the wrist camera from this sweep.
 
 ### Real arm and camera
 
@@ -24,11 +24,11 @@ uv run python scripts/record_wrist_roll_mobile.py --feetech --video-id 2
 
 | real                                                                                                           | sim                                                                                                            |
 | -------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------- |
-| <video controls src="https://github.com/user-attachments/assets/943f79a6-8c7c-48d8-8f12-d8b2f2c923b4"></video> | <video controls src="https://github.com/user-attachments/assets/3306c2ae-d92a-48fb-9baa-d5fc1387b0c3"></video> |
+| <video controls src="https://github.com/user-attachments/assets/4d8a85b2-5c7a-43f5-9e4b-dcd211bfe475"></video> | <video controls src="https://github.com/user-attachments/assets/8f00ebe0-9de5-418c-bde6-b0462c51081b"></video> |
 
 | Camera | File |
 | --- | --- |
-| Sim fixed camera | `~/.slobot/wrist_roll_center_fixed.mp4` |
+| Sim wrist camera | `~/.slobot/wrist_roll_center_sim.mp4` |
 | `/dev/video2` | `~/.slobot/wrist_roll_center_real.mp4` |
 
 `--video-id` is required with `--feetech`. After the sweep, the real arm moves to the `rest` preset and torque is turned off.
