@@ -186,28 +186,42 @@ Then apply the following transform to `Wrist_Cam_Mount_32x32_UVC_Module_SO100.st
 Export the modified STL. Then update the visual mesh path of the fixed jaw to the modified STL file.
 
 
-### Measure screw holes position
+### Read the camera datum
 
-In blender, in edit mode, select a vertex on the edge of each screw hold. It will show the coordinates of the vertex.
+On the unscaled mount, in millimeters, place a DatumPoint at the camera and a DatumLine along the optical axis.
 
-hole id | location on the plate | 3D position
--|-|-
-H1 | bottom left | `(-0.015826, -0.002098, -0.083203)`
-H2 | bottom right | `(0.011174, -0.002098, -0.083203)`
-H3 | top left | `(-0.015826, 0.00848, -0.060518)`
+In the FreeCAD Python console:
 
-![Blender Measure 3D Point](./images/BlenderMeasure3DPoint.png)
+```python
+point = App.ActiveDocument.getObject("DatumPoint")
+print(point.Placement.Base)
 
+line = App.ActiveDocument.getObject("DatumLine")
+print(line.Placement.Rotation.multVec(App.Vector(0, 0, 1)))
+```
+
+`Placement.Base` is the point. The line direction is the placement's local Z axis.
+
+For this mount that prints:
+
+- DatumPoint: `(3.26 mm, 68.81 mm, -0.11 mm)`
+- DatumLine: `(0, -0.53, 0.85)`
+
+![FreeCAD camera mount](./images/FreeCadCameraMount.png)
 
 ### Camera extrinsics
 
-We can attach a mobile camera to the Fixed Jaw link in the simulator.
+Apply the same rotation and scale as the STL. For a point `p` in millimeters and a direction `d`:
 
-Define the following vectors:
-- `u = H1 -> H2`
-- `u_n = u / ||u||`
-- `v = H1 -> H3`
-- `v_n = v / ||v||`
-- `w = w_n = u_n x v_n`
+- `p' = 0.001 * R * p`
+- `d' = normalize(R * d)`
 
-Then the camera extrinsics can be roughly estimated by `H1 + (u + v) / 2` as the camera position and `(u_n, v_n, w_n)` as the camera orientation.
+```
+R = [[-1,  0,  0],
+     [ 0,  0, -1],
+     [ 0, -1,  0]]
+```
+
+The camera position in the jaw frame is `p'`. Genesis looks along **-Z**, so the orientation is the rotation that sends `-Z` onto `d'`.
+
+![SO-ARM100 sim camera](./images/SoARM100SimCamera.png)

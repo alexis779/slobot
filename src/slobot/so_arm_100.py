@@ -33,30 +33,60 @@ class SoArm100(RoboticArm):
         return self.qpos_map[preset]
 
     def camera_offset(self):
-        # 3 vertices from the STL 3d Mesh, measured in Blender, located at the holes of the mounting plate
-        H1 = torch.tensor([-0.015826, -0.002098, -0.083203])  # bottom left
-        H2 = torch.tensor([0.011174, -0.002098, -0.083203])  # bottom right
-        H3 = torch.tensor([-0.015826, 0.00848, -0.060518])  # top left
+        # FreeCAD datum on the unscaled mount, in millimeters. The line points along the optical axis.
+        datum_point_mm = torch.tensor([3.26, 68.81, -0.11])
+        datum_axis = torch.tensor([0.0, -0.53, 0.85])
 
-        # Compute basis vectors for camera frame
-        u = H2 - H1
-        u_n = u / torch.linalg.norm(u)  # normalize X-axis
+        # Rotation that maps the mount STL onto the jaw frame, then millimeters to meters.
+        mesh_rotation = torch.tensor([
+            [-1.0, 0.0, 0.0],
+            [0.0, 0.0, -1.0],
+            [0.0, -1.0, 0.0],
+        ])
+        anchor = 0.001 * (mesh_rotation @ datum_point_mm)
+        look = mesh_rotation @ datum_axis
+        look = look / torch.linalg.norm(look)
 
-        v = H3 - H1
-        # Orthogonalize v with respect to u (Gram-Schmidt)
-        v = v - torch.dot(v, u) * u
-        v_n = v / torch.linalg.norm(v)  # normalize Y-axis
+        # Genesis cameras look along -Z.
+        camera_rotation = SoArm100._rotation_taking_axis_to(torch.tensor([0.0, 0.0, -1.0]), look)
+        return gu.trans_R_to_T(anchor, camera_rotation)
 
-        w = torch.cross(u, v, dim=0)  # Z-axis (camera optical axis)
-        w_n = w / torch.linalg.norm(w)  # normalize
-        w_n = -w_n
+    @staticmethod
+    def _rotation_taking_axis_to(source, target):
+        source = source / torch.linalg.norm(source)
+        target = target / torch.linalg.norm(target)
+        cross = torch.cross(source, target, dim=0)
+        cosine = torch.dot(source, target)
+        if cosine < -1.0 + 1e-8:
+            axis = torch.tensor([1.0, 0.0, 0.0], dtype=target.dtype)
+            if abs(float(source[0])) > 0.9:
+                axis = torch.tensor([0.0, 1.0, 0.0], dtype=target.dtype)
+            axis = torch.cross(source, axis, dim=0)
+            axis = axis / torch.linalg.norm(axis)
+            quat = torch.tensor([0.0, axis[0], axis[1], axis[2]], dtype=target.dtype)
+        else:
+            quat = torch.tensor([1.0 + cosine, cross[0], cross[1], cross[2]], dtype=target.dtype)
+            quat = quat / torch.linalg.norm(quat)
+        return gu.quat_to_R(quat)
 
-        # Camera anchor position (center of mounting plate)
-        camera_anchor = H1 + (u + v) / 2
+    def draw_camera_datum_debug(self):
+        """Draw the camera anchor and the direction the camera looks."""
+        camera_T = self.camera_offset()
+        anchor = camera_T[:3, 3]
+        look = -camera_T[:3, 2]
 
-        # Build rotation matrix: columns are the basis vectors [X, Y, Z]
-        camera_rotation = torch.column_stack([u_n, v_n, w_n])
-        return gu.trans_R_to_T(camera_anchor, camera_rotation)
+        link_pos = self.genesis.link.get_pos()
+        link_quat = self.genesis.link.get_quat()
+        anchor = anchor.to(device=link_pos.device, dtype=link_pos.dtype)
+        look = look.to(device=link_pos.device, dtype=link_pos.dtype)
+
+        for env_idx in range(self.genesis.scene.n_envs):
+            origin = torch.as_tensor(self.genesis.scene.envs_offset[env_idx], device=link_pos.device, dtype=link_pos.dtype)
+            origin = origin + link_pos[env_idx]
+            point = origin + gu.transform_by_quat(anchor, link_quat[env_idx])
+            direction = gu.transform_by_quat(look, link_quat[env_idx]) * 0.08
+            self.genesis.scene.draw_debug_sphere(point, radius=0.004, color=(1.0, 0.85, 0.1, 1.0))
+            self.genesis.scene.draw_debug_arrow(point, direction, radius=0.002, color=(0.2, 0.85, 1.0, 1.0))
 
     @cached_property
     def tcp_offset(self):

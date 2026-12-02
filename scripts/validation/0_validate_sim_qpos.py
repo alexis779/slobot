@@ -1,4 +1,3 @@
-from slobot.robotic_arm import RoboticArm
 from slobot.so_arm_100 import SoArm100
 from slobot.configuration import Configuration
 import sys
@@ -13,4 +12,8 @@ preset = sys.argv[1]
 arm = SoArm100()
 qpos = arm.preset_qpos(preset)
 
-RoboticArm.sim_qpos(arm, qpos)
+arm.genesis.entity.set_dofs_position(qpos)
+arm.genesis.entity.control_dofs_position(qpos)
+arm.genesis.step()
+arm.draw_camera_datum_debug()
+arm.genesis.hold_entity()
